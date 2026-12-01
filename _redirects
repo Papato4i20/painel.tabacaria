@@ -1,0 +1,6 @@
+# Os arquivos do painel ficam todos na raiz do repositório.
+# Estas regras mantêm funcionando os endereços com pasta
+# (as fotos dos produtos no banco usam /produtos/...).
+/produtos/*  /:splat  200
+/assets/*    /:splat  200
+/vendor/*    /:splat  200

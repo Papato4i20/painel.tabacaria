@@ -807,7 +807,7 @@ function startRealtime() {
         chime();
         toast("🍯 Novo pedido no site!", `${compraCliente(c)} • ${brl(c.total)} • ${c.qtd} item(ns)`, "order", 9000);
         if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
-          try { new Notification("Novo pedido — Papato", { body: `${compraCliente(c)} • ${brl(c.total)}`, icon: "assets/icon-192.png" }); } catch {}
+          try { new Notification("Novo pedido — Papato", { body: `${compraCliente(c)} • ${brl(c.total)}`, icon: "icon-192.png" }); } catch {}
         }
       }
       refreshChrome(); renderView(true);
@@ -923,7 +923,7 @@ RENDER.dashboard = (el) => {
       </div>
       <div class="seg mt" id="dashSeg">${[["hoje", "Hoje"], ["7d", "7 dias"], ["mes", "Mês"], ["30d", "30 dias"], ["ano", "Ano"]].map(([k, l]) => `<button data-act="dashPeriod" data-p="${k}" class="${S.dashPeriod === k ? "on" : ""}">${l}</button>`).join("")}</div>
     </div>
-    <img class="hero-wizard" src="assets/logo-papato-transparente.webp" alt="">
+    <img class="hero-wizard" src="logo-papato-transparente.webp" alt="">
   </div>
 
   <div class="grid g-kpi six">
@@ -1498,11 +1498,11 @@ function productForm(p = null) {
     }
   });
 }
-/* ---- Catálogo que estava fixo no código do site (produtos/catalogo-site.json) ---- */
+/* ---- Catálogo que estava fixo no código do site (catalogo-site.json) ---- */
 let SITE_CAT = null;
 async function loadSiteCatalog() {
   if (SITE_CAT) return SITE_CAT;
-  try { const r = await fetch("produtos/catalogo-site.json", { cache: "no-cache" }); SITE_CAT = r.ok ? await r.json() : []; }
+  try { const r = await fetch("catalogo-site.json", { cache: "no-cache" }); SITE_CAT = r.ok ? await r.json() : []; }
   catch { SITE_CAT = []; }
   return SITE_CAT;
 }
@@ -1519,7 +1519,7 @@ async function importSite() {
   if (!(await confirmBox("Importar produtos do site?", `<b>${missing.length}</b> produto(s) novos vão entrar no banco com preço, foto e descrição do site${fill.length ? `, e <b>${fill.length}</b> que já existem ganham a foto/descrição que faltava (preço e estoque deles não mudam)` : ""}.<br><br><small class="dim">O estoque dos novos vem do valor padrão que estava no código do site (15, 20, 50…). Confira e ajuste na aba Estoque.</small>`, { ok: "Importar" }))) return;
   loader(true, "Importando catálogo do site…");
   const now = new Date().toISOString();
-  const img = (id) => `${PANEL_URL}/produtos/${id}.webp`;
+  const img = (id) => `${PANEL_URL}/${id}.webp`;
   const rows = missing.map((p) => ({ id: p.id, nome: p.name, categoria: p.category, label: p.label, custo: n(p.cost), preco: n(p.price), estoque: Math.max(0, Math.round(n(p.stock))), minimo: p.minStock == null ? 3 : Math.round(n(p.minStock)), imagem: img(p.id), icon: p.icon || "🍯", descricao: p.description || "", in_stock: n(p.stock) > 0, updated_at: now }));
   let erro = null;
   for (let i = 0; i < rows.length && !erro; i += 25) { const { error } = await sb.from("produtos").insert(rows.slice(i, i + 25)); erro = error; }
