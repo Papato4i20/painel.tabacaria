@@ -137,5 +137,360 @@
 
   <script src="supabase.js"></script>
   <script src="app.js"></script>
+  <script>
+    (() => {
+      "use strict";
+      const SB_URL = "https://evshkedpoqgqptgckjwa.supabase.co/rest/v1";
+      const SB_KEY = "sb_publishable_8Ojan7r7MmRJxuUuqKvfHw_CpB9NMjE";
+
+      const headers = () => {
+        const h = {
+          apikey: SB_KEY,
+          "Content-Type": "application/json",
+          Prefer: "return=representation"
+        };
+        if (SB_KEY.startsWith("eyJ")) h.Authorization = `Bearer ${SB_KEY}`;
+        return h;
+      };
+
+      const formatBRL = (v) =>
+        Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+      window.PapatoPedidosAdmin = {
+        async buscarPedidos() {
+          const res = await fetch(`${SB_URL}/compras?order=created_at.desc`, {
+            headers: headers()
+          });
+          if (!res.ok) throw new Error(await res.text());
+          return res.json();
+        },
+        async buscarProdutos() {
+          const res = await fetch(`${SB_URL}/produtos?order=nome.asc`, {
+            headers: headers()
+          });
+          if (!res.ok) throw new Error(await res.text());
+          return res.json();
+        },
+        async atualizarPedido(id, dados) {
+          const res = await fetch(`${SB_URL}/compras?id=eq.${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            headers: headers(),
+            body: JSON.stringify(dados)
+          });
+          if (!res.ok) throw new Error(await res.text());
+          return res.json();
+        },
+        async excluirPedido(id) {
+          const res = await fetch(`${SB_URL}/compras?id=eq.${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            headers: headers()
+          });
+          if (!res.ok) throw new Error(await res.text());
+          return true;
+        },
+        recalcularTotais(itens) {
+          const lista = Array.isArray(itens) ? itens : [];
+          let valor_total = 0;
+          let qtd_items = 0;
+          for (const item of lista) {
+            const q = Math.max(1, Number(item.qty ?? item.quantidade ?? 1) || 1);
+            const p = Number(item.price ?? item.preco ?? item.valor ?? 0) || 0;
+            qtd_items += q;
+            valor_total += q * p;
+          }
+          return { valor_total, qtd_items };
+        }
+      };
+
+      function removerHistoricoMovimentacao() {
+        document.querySelectorAll("a, button, section, article, div, h1, h2, h3, h4, tr, li").forEach((el) => {
+          const txt = (el.textContent || "").toLowerCase();
+          if (
+            txt.includes("histórico de moviment") ||
+            txt.includes("historico de moviment") ||
+            txt.includes("movimentação de produtos") ||
+            txt.includes("movimentacao de produtos")
+          ) {
+            const alvo = el.closest("section, article, .card, .panel, .box, .tab-pane, tr, li, button, a") || el;
+            if (alvo && alvo.tagName !== "BODY" && alvo.id !== "app") {
+              alvo.style.setProperty("display", "none", "important");
+            }
+          }
+        });
+      }
+
+      async function localizarPedidoAtual(modalEl) {
+        const titulo = modalEl.textContent || "";
+        const matchNum = titulo.match(/#(\d+)/);
+        const pedidos = await window.PapatoPedidosAdmin.buscarPedidos().catch(() => []);
+        if (!Array.isArray(pedidos) || !pedidos.length) return null;
+
+        if (matchNum) {
+          const found = pedidos.find(
+            (p) =>
+              String(p.numero || p.codigo || p.id || "").includes(matchNum[1]) ||
+              String(p.id || "").endsWith(matchNum[1])
+          );
+          if (found) return found;
+        }
+
+        const clienteAtual = (modalEl.innerText || "").toLowerCase();
+        return (
+          pedidos.find((p) => {
+            const nome = String(p.cliente_nome || p.cliente || "").trim().toLowerCase();
+            return nome && clienteAtual.includes(nome);
+          }) || null
+        );
+      }
+
+      async function injetarEditorNoModal(modalEl) {
+        if (!modalEl || modalEl.dataset.papatoEditorReady === "1") return;
+        const textoModal = (modalEl.textContent || "").toLowerCase();
+        const pareceModalPedido =
+          textoModal.includes("pedido") ||
+          textoModal.includes("salvar status") ||
+          textoModal.includes("cancelar pedido") ||
+          textoModal.includes("forma de pagamento");
+
+        if (!pareceModalPedido) return;
+
+        const pedido = await localizarPedidoAtual(modalEl);
+        if (!pedido) return;
+
+        const produtosCatalogo = await window.PapatoPedidosAdmin.buscarProdutos().catch(() => []);
+        let itens = Array.isArray(pedido.itens)
+          ? JSON.parse(JSON.stringify(pedido.itens))
+          : Array.isArray(pedido.items)
+          ? JSON.parse(JSON.stringify(pedido.items))
+          : [];
+
+        modalEl.dataset.papatoEditorReady = "1";
+
+        const box = document.createElement("div");
+        box.id = "papatoEditorPedidoBox";
+        box.style.cssText =
+          "margin-top:16px;padding:14px;border-radius:12px;border:1px solid rgba(255,193,7,0.35);background:rgba(20,16,10,0.92);color:#fff;";
+
+        function renderEditor() {
+          const totais = window.PapatoPedidosAdmin.recalcularTotais(itens);
+          box.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+              <strong style="color:#ffca28;font-size:14px;">Editar Pedido (Cliente, Itens e Exclusão)</strong>
+              <span style="font-size:12px;opacity:.85;">Total: <b>${formatBRL(totais.valor_total)}</b> (${totais.qtd_items} un)</span>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px;">
+              <div>
+                <label style="display:block;font-size:11px;opacity:.8;margin-bottom:4px;">Nome do cliente</label>
+                <input id="edClienteNome" type="text" value="${String(pedido.cliente_nome || pedido.cliente || "").replace(/"/g, "&quot;")}"
+                  style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#111;color:#fff;" />
+              </div>
+              <div>
+                <label style="display:block;font-size:11px;opacity:.8;margin-bottom:4px;">Status</label>
+                <select id="edStatus" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#111;color:#fff;">
+                  ${["pendente", "confirmado", "separando", "enviado", "concluido", "cancelado"]
+                    .map((st) => {
+                      const atual = String(pedido.status || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                      return `<option value="${st}" ${atual === st ? "selected" : ""}>${st}</option>`;
+                    })
+                    .join("")}
+                </select>
+              </div>
+              <div>
+                <label style="display:block;font-size:11px;opacity:.8;margin-bottom:4px;">Forma de pagamento</label>
+                <input id="edPagamento" type="text" value="${String(pedido.forma_pagamento || pedido.pagamento || "").replace(/"/g, "&quot;")}"
+                  style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#111;color:#fff;" />
+              </div>
+            </div>
+
+            <div style="margin-bottom:10px;">
+              <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Itens do pedido (mesmo já concluído)</div>
+              <div id="edListaItens" style="display:flex;flex-direction:column;gap:6px;">
+                ${
+                  itens.length
+                    ? itens
+                        .map((it, idx) => {
+                          const nome = it.nome || it.name || it.titulo || "Item";
+                          const qtd = Number(it.qty ?? it.quantidade ?? 1) || 1;
+                          const preco = Number(it.price ?? it.preco ?? it.valor ?? 0) || 0;
+                          return `
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.04);flex-wrap:wrap;">
+                              <div style="flex:1;min-width:140px;">
+                                <div style="font-size:13px;font-weight:600;">${nome}</div>
+                                <div style="font-size:11px;opacity:.75;">${formatBRL(preco)} un • Subtotal: ${formatBRL(qtd * preco)}</div>
+                              </div>
+                              <div style="display:flex;align-items:center;gap:6px;">
+                                <button type="button" data-idx="${idx}" class="ed-qtd-menos" style="padding:4px 9px;border-radius:6px;border:1px solid #444;background:#222;color:#fff;cursor:pointer;">−</button>
+                                <span style="min-width:22px;text-align:center;font-weight:700;">${qtd}</span>
+                                <button type="button" data-idx="${idx}" class="ed-qtd-mais" style="padding:4px 9px;border-radius:6px;border:1px solid #444;background:#222;color:#fff;cursor:pointer;">+</button>
+                                <button type="button" data-idx="${idx}" class="ed-item-remover" style="padding:4px 9px;border-radius:6px;border:1px solid #7a2424;background:#3a1212;color:#ff9e9e;cursor:pointer;">Remover</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join("")
+                    : `<div style="font-size:12px;opacity:.7;padding:6px;">Nenhum item neste pedido. Adicione abaixo:</div>`
+                }
+              </div>
+            </div>
+
+            <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+              <select id="edNovoProdutoSel" style="flex:1;min-width:180px;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#111;color:#fff;">
+                <option value="">Selecionar produto para adicionar...</option>
+                ${produtosCatalogo
+                  .map(
+                    (pr) =>
+                      `<option value="${String(pr.id).replace(/"/g, "&quot;")}">${pr.nome} (${formatBRL(pr.preco)})</option>`
+                  )
+                  .join("")}
+              </select>
+              <button type="button" id="edBtnAddItem" style="padding:8px 14px;border-radius:8px;border:none;background:#ffb300;color:#111;font-weight:700;cursor:pointer;">+ Adicionar item</button>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <button type="button" id="edBtnExcluirPedido" style="padding:9px 14px;border-radius:8px;border:1px solid #992424;background:#481111;color:#ffb4b4;font-weight:700;cursor:pointer;">Excluir pedido</button>
+              <button type="button" id="edBtnSalvarAlteracoes" style="padding:9px 16px;border-radius:8px;border:none;background:#22c55e;color:#07150b;font-weight:800;cursor:pointer;">Salvar alterações do pedido</button>
+            </div>
+          `;
+
+          box.querySelectorAll(".ed-qtd-menos").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const i = Number(btn.dataset.idx);
+              const atual = Number(itens[i].qty ?? itens[i].quantidade ?? 1) || 1;
+              if (atual > 1) {
+                itens[i].qty = atual - 1;
+                itens[i].quantidade = atual - 1;
+              } else {
+                itens.splice(i, 1);
+              }
+              renderEditor();
+            });
+          });
+
+          box.querySelectorAll(".ed-qtd-mais").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const i = Number(btn.dataset.idx);
+              const atual = Number(itens[i].qty ?? itens[i].quantidade ?? 1) || 1;
+              itens[i].qty = atual + 1;
+              itens[i].quantidade = atual + 1;
+              renderEditor();
+            });
+          });
+
+          box.querySelectorAll(".ed-item-remover").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const i = Number(btn.dataset.idx);
+              itens.splice(i, 1);
+              renderEditor();
+            });
+          });
+
+          box.querySelector("#edBtnAddItem")?.addEventListener("click", () => {
+            const sel = box.querySelector("#edNovoProdutoSel");
+            const prodId = sel?.value;
+            if (!prodId) return;
+            const prod = produtosCatalogo.find((p) => String(p.id) === String(prodId));
+            if (!prod) return;
+
+            const existente = itens.find(
+              (x) => String(x.id || x.produto_id || "") === String(prod.id)
+            );
+            if (existente) {
+              const q = (Number(existente.qty ?? existente.quantidade ?? 1) || 1) + 1;
+              existente.qty = q;
+              existente.quantidade = q;
+            } else {
+              itens.push({
+                id: prod.id,
+                produto_id: prod.id,
+                nome: prod.nome,
+                preco: Number(prod.preco) || 0,
+                price: Number(prod.preco) || 0,
+                custo: Number(prod.custo) || 0,
+                qty: 1,
+                quantidade: 1,
+                imagem: prod.imagem || ""
+              });
+            }
+            renderEditor();
+          });
+
+          box.querySelector("#edBtnSalvarAlteracoes")?.addEventListener("click", async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            btn.textContent = "Salvando...";
+            try {
+              const clienteNome = box.querySelector("#edClienteNome")?.value?.trim() || "";
+              const statusVal = box.querySelector("#edStatus")?.value || pedido.status;
+              const pagVal = box.querySelector("#edPagamento")?.value?.trim() || pedido.forma_pagamento || "";
+              const { valor_total, qtd_items } = window.PapatoPedidosAdmin.recalcularTotais(itens);
+
+              const payload = {
+                cliente_nome: clienteNome,
+                status: statusVal,
+                forma_pagamento: pagVal,
+                itens,
+                valor_total,
+                qtd_items
+              };
+
+              await window.PapatoPedidosAdmin.atualizarPedido(pedido.id, payload);
+              pedido.cliente_nome = clienteNome;
+              pedido.status = statusVal;
+              pedido.forma_pagamento = pagVal;
+              pedido.itens = itens;
+              pedido.valor_total = valor_total;
+              pedido.qtd_items = qtd_items;
+
+              btn.textContent = "Salvo!";
+              setTimeout(() => {
+                btn.disabled = false;
+                btn.textContent = "Salvar alterações do pedido";
+              }, 1200);
+            } catch (err) {
+              alert("Erro ao salvar pedido: " + err.message);
+              btn.disabled = false;
+              btn.textContent = "Salvar alterações do pedido";
+            }
+          });
+
+          box.querySelector("#edBtnExcluirPedido")?.addEventListener("click", async (ev) => {
+            if (!confirm(`Tem certeza que deseja excluir o pedido de "${pedido.cliente_nome || pedido.cliente || pedido.id}"?`)) {
+              return;
+            }
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            btn.textContent = "Excluindo...";
+            try {
+              await window.PapatoPedidosAdmin.excluirPedido(pedido.id);
+              modalEl.style.display = "none";
+              document.getElementById("overlay")?.click();
+            } catch (err) {
+              alert("Erro ao excluir pedido: " + err.message);
+              btn.disabled = false;
+              btn.textContent = "Excluir pedido";
+            }
+          });
+        }
+
+        renderEditor();
+        modalEl.appendChild(box);
+      }
+
+      const observer = new MutationObserver(() => {
+        removerHistoricoMovimentacao();
+        const modalEl = document.getElementById("modal");
+        if (modalEl && modalEl.innerHTML.trim() && modalEl.dataset.papatoEditorReady !== "1") {
+          injetarEditorNoModal(modalEl);
+        }
+        if (modalEl && !modalEl.innerHTML.trim()) {
+          delete modalEl.dataset.papatoEditorReady;
+        }
+      });
+
+      observer.observe(document.body, { childList: true, subtree: true });
+      removerHistoricoMovimentacao();
+    })();
+  </script>
 </body>
 </html>
