@@ -124,8 +124,8 @@ const relTime = (d) => {
   if (mo < 12) return `há ${mo} ${mo > 1 ? "meses" : "mês"}`;
   return `há ${Math.round(mo / 12)} ano(s)`;
 };
-const slug = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const slug = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
 const digits = (s) => String(s || "").replace(/\D/g, "");
 const waLink = (phone, msg = "") => {
@@ -160,7 +160,239 @@ const csvDownload = (name, rows) => {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
 const nCsv = (v) => n(v).toFixed(2).replace(".", ",");
-   /* =================================================================== PEDIDOS */
+
+/* ------------------------------------------------------------------ CONSTANTES DE NEGÓCIO */
+const STATUS = {
+  pendente:   { label: "Pendente",   color: "amber",  step: 0 },
+  confirmado: { label: "Confirmado", color: "blue",   step: 1 },
+  separando:  { label: "Separando",  color: "violet", step: 2 },
+  enviado:    { label: "Enviado",    color: "cyan",   step: 3 },
+  concluido:  { label: "Concluído",  color: "green",  step: 4 },
+  cancelado:  { label: "Cancelado",  color: "red",    step: -1 }
+};
+const statusPill = (s) => { const st = STATUS[s] || { label: s || "—", color: "gray" }; return `<span class="pill ${st.color}">${esc(st.label)}</span>`; };
+const isValid = (c) => !["pendente", "cancelado"].includes(c.status);
+
+const PAYMENTS = [
+  { k: "PIX", ic: "pix" },
+  { k: "Dinheiro", ic: "cash" },
+  { k: "Débito", ic: "card" },
+  { k: "Crédito", ic: "card" },
+  { k: "Entrega", ic: "truck" },
+  { k: "Fiado", ic: "clock" }
+];
+const ORIGENS = { site: { label: "Site", color: "blue" }, balcao: { label: "Balcão", color: "amber" }, whatsapp: { label: "WhatsApp", color: "green" } };
+const origemPill = (o) => { const x = ORIGENS[o] || { label: o || "Site", color: "gray" }; return `<span class="pill nodot ${x.color}">${esc(x.label)}</span>`; };
+const DEFAULT_CATS = ["sedas", "dichavadores", "piteiras", "cinzeiros", "bandejas", "acessorios"];
+const CAT_ICON = { sedas: "📜", dichavadores: "⚙️", piteiras: "🍯", cinzeiros: "🔥", bandejas: "🍃", acessorios: "✨", isqueiros: "🔥", tabacos: "🍂", bongs: "💨", sedas_brancas: "📜" };
+const DESP_CATS = ["Mercadoria", "Aluguel", "Energia", "Internet", "Marketing", "Embalagens", "Frete", "Salários", "Impostos", "Taxas", "Manutenção", "Retirada do dono", "Outros"];
+const ENTR_CATS = ["Venda avulsa", "Aporte", "Serviço", "Outros"];
+const CHART_COLORS = ["#ffb300", "#ff8a00", "#4ea8ff", "#3ddc84", "#b08cff", "#2fd6ee", "#ff5c61", "#ffd447", "#9b7b4a"];
+
+/* ------------------------------------------------------------------ ESTADO */
+const S = {
+  user: null,
+  isAdmin: false,
+  schema: {},
+  produtos: [], compras: [], clientes: [], fornecedores: [], lancamentos: [],
+  sessoes: [], caixaMovs: [], estMovs: [], admins: [],
+  cfg: { meta_mensal: 6000, taxa_credito: 4.99, taxa_debito: 1.99, taxa_pix: 0, whatsapp_loja: "5571992132664", loja_nome: "Papato Tabacaria" },
+  view: "dashboard",
+  dashPeriod: lsGet("dashPeriod", "mes"),
+  cart: [],
+  pdv: { cat: "todas", q: "", pay: "PIX", desc: "", descTipo: "R$", recebido: "", cliente: "", obs: "" },
+  ped: { status: "todos", origem: "todas", periodo: "30", q: "" },
+  prod: { q: "", cat: "todas", sort: "nome", mode: lsGet("prodMode", "grid") },
+  est: { q: "", movTipo: "todos" },
+  fin: { periodo: "mes", tipo: "todos" },
+  cli: { q: "", seg: "todos" },
+  rel: { from: ymd(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: ymd(new Date()) },
+  live: false,
+  lastLoad: null
+};
+const prodById = (id) => S.produtos.find((p) => String(p.id) === String(id));
+const cliById = (id) => S.clientes.find((c) => String(c.id) === String(id));
+const fornById = (id) => S.fornecedores.find((f) => String(f.id) === String(id));
+const sessaoAberta = () => S.sessoes.find((s) => s.status === "aberto") || null;
+const cats = () => {
+  const set = new Set(DEFAULT_CATS);
+  S.produtos.forEach((p) => p.categoria && set.add(p.categoria));
+  return [...set];
+};
+const CAT_LABEL = { acessorios: "Acessórios", isqueiros: "Isqueiros", tabacos: "Tabacos" };
+const catLabel = (c) => CAT_LABEL[c] || cap(String(c || "").replace(/_/g, " "));
+const prodIcon = (p) => p?.icon && p.icon !== "🍯" ? p.icon : (CAT_ICON[p?.categoria] || "🍯");
+const thumb = (p, cls = "thumb") => `<div class="${cls}">${p?.imagem ? `<img src="${esc(p.imagem)}" alt="" loading="lazy" onerror="this.remove()">` : esc(prodIcon(p))}</div>`;
+
+const RENDER = {};
+
+/* ------------------------------------------------------------------ TOAST & MODAL / DRAWER */
+function toast(title, msg = "", type = "info", ms = 4200) {
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  const ic = type === "ok" ? "check" : type === "err" ? "alert" : type === "order" ? "bell" : "info";
+  el.innerHTML = `<div class="t-ic">${icon(ic)}</div><div><b>${esc(title)}</b>${msg ? `<p>${esc(msg)}</p>` : ""}</div>`;
+  const box = $("#toasts");
+  if (box) box.appendChild(el);
+  const kill = () => { el.classList.add("out"); setTimeout(() => el.remove(), 380); };
+  el.addEventListener("click", kill);
+  setTimeout(kill, ms);
+}
+const errMsg = (e) => {
+  const m = e?.message || String(e || "Erro desconhecido");
+  if (/schema cache|does not exist|PGRST20[25]|42883|42P01/.test(m + (e?.code || ""))) return "Estrutura do banco incompleta — rode o arquivo sql/01_estrutura.sql no Supabase.";
+  if (/row-level security|permission denied|42501/.test(m + (e?.code || ""))) return "Sem permissão — confira se seu e-mail está em painel_admins (sql/01_estrutura.sql).";
+  if (/Failed to fetch|NetworkError/.test(m)) return "Sem conexão com a internet / Supabase.";
+  return m;
+};
+
+const overlay = $("#overlay");
+function openModal({ title, body, foot = "", size = "", onOpen }) {
+  const m = $("#modal");
+  if (!m) return;
+  m.className = "modal " + size;
+  m.innerHTML = `<div class="modal-head"><h3>${title}</h3><button class="icon-btn" data-act="closeModal" aria-label="Fechar">${icon("x")}</button></div>
+    <div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ""}`;
+  requestAnimationFrame(() => { m.classList.add("show"); overlay && overlay.classList.add("show"); });
+  onOpen && onOpen(m);
+  return m;
+}
+function closeModal() {
+  const m = $("#modal");
+  if (m) m.classList.remove("show");
+  if (overlay && !$("#drawer")?.classList.contains("show")) overlay.classList.remove("show");
+}
+function openDrawer(html) {
+  const d = $("#drawer");
+  if (!d) return;
+  d.innerHTML = html;
+  requestAnimationFrame(() => { d.classList.add("show"); overlay && overlay.classList.add("show"); });
+}
+function closeDrawer() {
+  const d = $("#drawer");
+  if (d) d.classList.remove("show");
+  if (overlay && !$("#modal")?.classList.contains("show")) overlay.classList.remove("show");
+}
+overlay && overlay.addEventListener("click", () => { if ($("#modal")?.classList.contains("show")) closeModal(); else closeDrawer(); });
+
+function confirmBox(title, text, { ok = "Confirmar", danger = false } = {}) {
+  return new Promise((resolve) => {
+    openModal({
+      title, size: "small",
+      body: `<p class="muted" style="line-height:1.6">${text}</p>`,
+      foot: `<button class="btn btn-ghost" data-cb="0">Voltar</button><button class="btn ${danger ? "btn-danger" : "btn-primary"}" data-cb="1">${esc(ok)}</button>`,
+      onOpen: (m) => m.querySelectorAll("[data-cb]").forEach((b) => b.addEventListener("click", () => { closeModal(); resolve(b.dataset.cb === "1"); }, { once: true }))
+    });
+  });
+}
+function promptBox(title, label, { value = "", type = "text", placeholder = "", ok = "Salvar" } = {}) {
+  return new Promise((resolve) => {
+    openModal({
+      title, size: "small",
+      body: `<div class="field"><label>${esc(label)}</label><input class="input" id="pbInput" type="${type}" step="0.01" value="${esc(value)}" placeholder="${esc(placeholder)}"></div>`,
+      foot: `<button class="btn btn-ghost" data-pb="0">Cancelar</button><button class="btn btn-primary" data-pb="1">${esc(ok)}</button>`,
+      onOpen: (m) => {
+        const inp = m.querySelector("#pbInput");
+        const done = (v) => { closeModal(); resolve(v); };
+        m.querySelector('[data-pb="0"]').onclick = () => done(null);
+        m.querySelector('[data-pb="1"]').onclick = () => done(inp.value);
+        inp.addEventListener("keydown", (e) => e.key === "Enter" && done(inp.value));
+      }
+    });
+  });
+}
+
+const compraCliente = (c) => c?.cliente_nome || c?.cliente || c?.nome_cliente || c?.nome || "Cliente";
+const compraZap = (c) => c?.whatsapp || c?.telefone || c?.celular || c?.zap || "";
+
+/* ------------------------------------------------------------------ AUTH & DATA LOADER */
+async function ensureAuthUI() {
+  const { data: { session } } = await sb.auth.getSession();
+  S.user = session?.user || null;
+  if (!S.user && !$("#loginBox")) {
+    const loginWrap = document.createElement("div");
+    loginWrap.id = "loginBox";
+    loginWrap.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(10,10,12,.92);padding:16px";
+    loginWrap.innerHTML = `
+      <div class="card" style="width:100%;max-width:380px;padding:22px">
+        <div class="card-title" style="margin-bottom:12px"><span class="ic">${icon("lock")}</span>Papato Gestão • Entrar</div>
+        <div class="field"><label>Usuário ou e-mail</label><input class="input" id="lgUser" placeholder="papato" autofocus></div>
+        <div class="field mt"><label>Senha</label><input class="input" id="lgPass" type="password" placeholder="••••••••"></div>
+        <button class="btn btn-primary btn-block mt" id="lgBtn">${icon("key")} Entrar no painel</button>
+        <p class="hint mt" id="lgErr" style="color:var(--red)"></p>
+      </div>`;
+    document.body.appendChild(loginWrap);
+    $("#lgBtn").onclick = async () => {
+      const u = $("#lgUser").value.trim(), p = $("#lgPass").value;
+      const email = userToEmail(u);
+      const { data, error } = await sb.auth.signInWithPassword({ email, password: p });
+      if (error) { $("#lgErr").textContent = error.message; return; }
+      S.user = data.user;
+      loginWrap.remove();
+      await reload("compras", "produtos", "clientes", "fornecedores");
+      renderView();
+    };
+  }
+}
+
+async function reload(...tables) {
+  const targets = tables.length ? tables : ["compras", "produtos", "clientes"];
+  for (const t of targets) {
+    if (t === "compras") {
+      const { data, error } = await sb.from("compras").select("*").order("created_at", { ascending: false }).limit(500);
+      if (!error && Array.isArray(data)) {
+        S.compras = data.map((row) => ({
+          ...row,
+          dt: new Date(row.created_at || row.data || Date.now()),
+          itens: Array.isArray(row.itens) ? row.itens : [],
+          total: n(row.total),
+          custo: n(row.custo),
+          desconto: n(row.desconto),
+          qtd: n(row.qtd || (Array.isArray(row.itens) ? row.itens.reduce((a, i) => a + n(i.qtd || 1), 0) : 0))
+        }));
+      }
+    } else if (t === "produtos") {
+      const { data, error } = await sb.from("produtos").select("*");
+      if (!error && Array.isArray(data)) {
+        S.produtos = data.map((p) => ({
+          ...p,
+          preco: n(p.preco),
+          custo: n(p.custo),
+          estoque: n(p.estoque),
+          minimo: n(p.minimo ?? 3)
+        }));
+      }
+    } else if (t === "clientes") {
+      const { data, error } = await sb.from("clientes").select("*");
+      if (!error && Array.isArray(data)) S.clientes = data;
+    } else if (t === "fornecedores") {
+      const { data, error } = await sb.from("fornecedores").select("*");
+      if (!error && Array.isArray(data)) S.fornecedores = data;
+    }
+  }
+  renderView();
+}
+
+function renderView() {
+  const host = $("#view-pedidos") || $("#app") || $("main") || document.body;
+  if (RENDER[S.view]) RENDER[S.view](host);
+  else if (RENDER.pedidos) RENDER.pedidos(host);
+}
+
+const kpi = ({ label, value, fmt = "brl", ic = "flame", foot = "", color = "" }) => {
+  const txt = fmt === "int" ? int(value) : fmt === "pct" ? pct(value, 1) : brl(value);
+  return `<div class="card kpi"><div class="kpi-top"><span>${esc(label)}</span><i style="${color ? `background:${color}` : ""}">${icon(ic)}</i></div><div class="kpi-val">${esc(txt)}</div>${foot ? `<div class="kpi-foot">${esc(foot)}</div>` : ""}</div>`;
+};
+const emptyState = (msg, ic = "inbox") => `<div class="empty">${icon(ic)}<p>${msg}</p></div>`;
+const soldUnits = (prodId, days = 30) => {
+  const since = addDays(new Date(), -days);
+  return sum(S.compras.filter((c) => c.dt >= since && isValid(c)), (c) =>
+    sum((c.itens || []).filter((i) => String(i.id) === String(prodId)), (i) => i.qtd || 1)
+  );
+};
+const sugestao = (p) => Math.max(1, (p.minimo || 3) * 2 - n(p.estoque));
+
+/* =================================================================== PEDIDOS (EDITAR DIRETO NA LISTA + GAVETA + EXCLUIR) */
 function recalcOrderTotals(itens, desconto = 0) {
   const safeItens = Array.isArray(itens) ? itens : [];
   const sub = safeItens.reduce((acc, it) => {
@@ -184,7 +416,7 @@ RENDER.pedidos = (el) => {
   const since = f.periodo === "tudo" ? new Date(0) : addDays(new Date(), -n(f.periodo));
   const base = S.compras.filter((c) => c.dt >= since && (f.origem === "todas" || c.origem === f.origem));
   const q = norm(f.q);
-  const list = base.filter((c) => (f.status === "todos" || c.status === f.status) && (!q || norm(shortId(c.id) + " " + compraCliente(c) + " " + compraZap(c) + " " + c.itens.map((i) => i.nome).join(" ")).includes(q)));
+  const list = base.filter((c) => (f.status === "todos" || c.status === f.status) && (!q || norm(shortId(c.id) + " " + compraCliente(c) + " " + compraZap(c) + " " + (c.itens || []).map((i) => i.nome).join(" ")).includes(q)));
   const counts = groupBy(base, (c) => c.status);
   const valid = base.filter(isValid);
   el.innerHTML = `
@@ -202,25 +434,46 @@ RENDER.pedidos = (el) => {
       <button class="btn" data-act="exportPedidos">${icon("download")} CSV</button>
     </div>
     <div class="chips mb">${[["todos", "Todos", base.length], ...Object.entries(STATUS).map(([k, v]) => [k, v.label, (counts[k] || []).length])].map(([k, l, c]) => `<button class="chip ${f.status === k ? "on" : ""}" data-act="pedStatus" data-s="${k}">${l}<b>${c}</b></button>`).join("")}</div>
-    <div class="table-wrap"><table class="tbl"><thead><tr><th>Pedido</th><th>Data</th><th>Cliente</th><th>Origem</th><th>Itens</th><th>Pagamento</th><th class="num">Total</th><th>Status</th><th></th></tr></thead><tbody>
-    ${list.slice(0, 200).map((c) => `<tr class="click" data-act="openOrder" data-id="${c.id}">
-      <td class="strong">${shortId(c.id)}</td><td class="muted">${fDateTime(c.dt)}</td>
-      <td>${esc(compraCliente(c))}${compraZap(c) ? `<div class="dim" style="font-size:.76rem">${esc(fmtPhone(compraZap(c)))}</div>` : ""}</td>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Pedido</th><th>Data</th><th>Cliente</th><th>Origem</th><th>Itens</th><th>Pagamento</th><th class="num">Total</th><th>Status</th><th>Ações</th></tr></thead><tbody>
+    ${list.slice(0, 200).map((c) => {
+      const zap = compraZap(c);
+      return `<tr class="click" data-act="openOrder" data-id="${esc(c.id)}">
+      <td class="strong">${shortId(c.id)}</td>
+      <td class="muted">${fDateTime(c.dt)}</td>
+      <td>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>${esc(compraCliente(c))}</span>
+          <button class="btn btn-xs" type="button" data-act="editOrderDirect" data-id="${esc(c.id)}" title="Editar pedido" onclick="event.stopPropagation()">${icon("edit")} Editar</button>
+          ${c.status !== "cancelado" ? `<button class="btn btn-xs btn-ghost" type="button" data-act="cancelOrder" data-id="${esc(c.id)}" title="Cancelar pedido" onclick="event.stopPropagation()">${icon("x")}</button>` : ""}
+          <button class="btn btn-xs btn-danger" type="button" data-act="deleteOrder" data-id="${esc(c.id)}" title="Excluir pedido" onclick="event.stopPropagation()">${icon("trash")}</button>
+        </div>
+        ${zap ? `<div class="dim" style="font-size:.76rem">${esc(fmtPhone(zap))}</div>` : ""}
+      </td>
       <td>${origemPill(c.origem)}</td>
-      <td class="muted" style="max-width:240px">${c.itens.length ? esc(c.itens.slice(0, 2).map((i) => `${i.qtd}x ${i.nome}`).join(", ")) + (c.itens.length > 2 ? ` +${c.itens.length - 2}` : "") : `${c.qtd} item(ns)`}</td>
-      <td>${esc(c.forma_pagamento || "—")}</td><td class="num strong">${brl(c.total)}</td><td>${statusPill(c.status)}</td>
-      <td><div class="actions">${compraZap(c) ? `<a class="btn btn-xs btn-green" href="${waLink(compraZap(c), `Salve, ${compraCliente(c)}! 🍯 Aqui é da Papato Tabacaria sobre seu pedido ${shortId(c.id)}.`)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${icon("zap")}</a>` : ""}</div></td></tr>`).join("") || `<tr><td colspan="9">${emptyState("Nenhum pedido com esses filtros")}</td></tr>`}
+      <td class="muted" style="max-width:240px">${(c.itens || []).length ? esc((c.itens || []).slice(0, 2).map((i) => `${i.qtd}x ${i.nome}`).join(", ")) + ((c.itens || []).length > 2 ? ` +${(c.itens || []).length - 2}` : "") : `${c.qtd} item(ns)`}</td>
+      <td>${esc(c.forma_pagamento || "—")}</td>
+      <td class="num strong">${brl(c.total)}</td>
+      <td>${statusPill(c.status)}</td>
+      <td>
+        <div class="actions">
+          <button class="btn btn-xs" type="button" data-act="editOrderDirect" data-id="${esc(c.id)}" title="Editar pedido" onclick="event.stopPropagation()">${icon("edit")}</button>
+          ${zap ? `<a class="btn btn-xs btn-green" href="${waLink(zap, `Salve, ${compraCliente(c)}! 🍯 Aqui é da Papato Tabacaria sobre seu pedido ${shortId(c.id)}.`)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${icon("zap")}</a>` : ""}
+        </div>
+      </td>
+    </tr>`;
+    }).join("") || `<tr><td colspan="9">${emptyState("Nenhum pedido com esses filtros")}</td></tr>`}
     </tbody></table></div>
     ${list.length > 200 ? `<p class="hint mt">Mostrando 200 de ${list.length}. Use os filtros para refinar.</p>` : ""}
   </div>`;
   const qi = $("#pedQ", el);
-  qi.addEventListener("input", debounce(() => { S.ped.q = qi.value; RENDER.pedidos(el); const x = $("#pedQ", el); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }, 250));
-  $("#pedOrig", el).onchange = (e) => { S.ped.origem = e.target.value; RENDER.pedidos(el); };
-  $("#pedPer", el).onchange = (e) => { S.ped.periodo = e.target.value; RENDER.pedidos(el); };
-  countUp(el);
+  if (qi) qi.addEventListener("input", debounce(() => { S.ped.q = qi.value; RENDER.pedidos(el); const x = $("#pedQ", el); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 250));
+  const po = $("#pedOrig", el);
+  if (po) po.onchange = (e) => { S.ped.origem = e.target.value; RENDER.pedidos(el); };
+  const pp = $("#pedPer", el);
+  if (pp) pp.onchange = (e) => { S.ped.periodo = e.target.value; RENDER.pedidos(el); };
 };
 
-function openOrder(id) {
+function openOrder(id, focusField = null) {
   const c = S.compras.find((x) => String(x.id) === String(id));
   if (!c) return;
 
@@ -380,149 +633,3 @@ function openOrder(id) {
   };
 
   renderItens();
-
-  $("#ordCliente", drawer)?.addEventListener("input", (e) => {
-    const prev = $("#ordCliPreview", drawer);
-    if (prev) prev.textContent = e.target.value.trim() || "Cliente";
-  });
-
-  $("#ordAddProdBtn", drawer)?.addEventListener("click", () => {
-    const sel = $("#ordAddProd", drawer);
-    const prod = prodById(sel?.value);
-    if (!prod) return toast("Selecione um produto", "", "err");
-    const existente = editItens.find((x) => String(x.id) === String(prod.id));
-    if (existente) {
-      existente.qtd += 1;
-      existente.subtotal = existente.qtd * existente.preco;
-    } else {
-      editItens.push({
-        id: prod.id,
-        nome: prod.nome,
-        categoria: prod.categoria || "acessorios",
-        qtd: 1,
-        preco: n(prod.preco),
-        custo: n(prod.custo),
-        subtotal: n(prod.preco)
-      });
-    }
-    renderItens();
-  });
-
-  $("#ordSaveFullBtn", drawer)?.addEventListener("click", () => saveOrder(id, editItens));
-}
-
-async function saveOrder(id, customItens = null) {
-  const c = S.compras.find((x) => String(x.id) === String(id));
-  const status = $("#ordStatus")?.value || c?.status || "concluido";
-  const pay = $("#ordPay")?.value || null;
-  const clienteInput = $("#ordCliente")?.value?.trim();
-
-  const itensFinais = Array.isArray(customItens)
-    ? customItens.map((i) => ({
-        id: i.id,
-        nome: i.nome,
-        categoria: i.categoria,
-        qtd: Math.max(1, Math.round(n(i.qtd))),
-        preco: Math.max(0, n(i.preco)),
-        custo: Math.max(0, n(i.custo)),
-        subtotal: Math.max(1, Math.round(n(i.qtd))) * Math.max(0, n(i.preco))
-      }))
-    : (c?.itens || []);
-
-  const t = recalcOrderTotals(itensFinais, c?.desconto || 0);
-  const payload = {
-    status,
-    forma_pagamento: pay,
-    itens: itensFinais,
-    total: t.total,
-    custo: t.custo,
-    qtd: t.qtdTotal
-  };
-
-  if (clienteInput) {
-    if (c && Object.prototype.hasOwnProperty.call(c, "cliente_nome")) payload.cliente_nome = clienteInput;
-    else if (c && Object.prototype.hasOwnProperty.call(c, "cliente")) payload.cliente = clienteInput;
-    else payload.cliente_nome = clienteInput;
-  }
-
-  let { error } = await sb.from("compras").update(payload).eq("id", id);
-  if (error && /column|schema cache/i.test(error.message || "")) {
-    const fallback = { status, forma_pagamento: pay, itens: itensFinais, total: t.total };
-    if (clienteInput) fallback.cliente = clienteInput;
-    const retry = await sb.from("compras").update(fallback).eq("id", id);
-    error = retry.error;
-  }
-
-  if (error) return toast("Erro ao salvar", errMsg(error), "err");
-  toast("Pedido atualizado", `${shortId(id)} • ${brl(t.total)}`, "ok");
-  closeDrawer();
-  reload("compras", "produtos", "clientes");
-}
-
-async function deleteOrder(id) {
-  const ok = await confirmBox(
-    "Excluir pedido " + shortId(id),
-    "Esse pedido será apagado permanentemente da tabela <b>compras</b>. Deseja continuar?",
-    { ok: "Excluir pedido", danger: true }
-  );
-  if (!ok) return;
-  const { error } = await sb.from("compras").delete().eq("id", id);
-  if (error) return toast("Erro ao excluir", errMsg(error), "err");
-  toast("Pedido excluído", shortId(id), "ok");
-  closeDrawer();
-  reload("compras", "clientes");
-}
-
-async function cancelOrder(id) {
-  const c = S.compras.find((x) => String(x.id) === String(id));
-  const motivo = await promptBox("Cancelar pedido " + shortId(id), "Motivo (aparece no histórico)", { placeholder: "ex: cliente desistiu", ok: "Cancelar pedido" });
-  if (motivo === null) return;
-  const { error } = await sb.rpc("cancelar_pedido", { p_id: id, p_motivo: motivo || null });
-  if (error) return toast("Erro ao cancelar", errMsg(error), "err");
-  toast("Pedido cancelado", c?.itens.length ? "Estoque devolvido automaticamente." : "Pedido antigo sem itens: ajuste o estoque manualmente se precisar.", "ok", 6000);
-  closeDrawer(); reload("compras", "produtos", "estoque_movimentos", "caixa_movimentos");
-}
-
-/* =================================================================== ESTOQUE (SEM HISTÓRICO DE MOVIMENTAÇÕES) */
-RENDER.estoque = (el) => {
-  const ps = S.produtos;
-  const low = ps.filter((p) => p.estoque <= p.minimo).sort((a, b) => a.estoque - b.estoque);
-  const units = sum(ps, (p) => Math.max(0, p.estoque));
-  const q = norm(S.est.q);
-  const rows = ps.filter((p) => !q || norm(p.nome + p.categoria).includes(q)).map((p) => {
-    const s30 = soldUnits(p.id, 30), perDay = s30 / 30;
-    return { p, s30, cobertura: perDay > 0 ? p.estoque / perDay : Infinity };
-  }).sort((a, b) => a.cobertura - b.cobertura);
-  const byForn = groupBy(low, (p) => p.fornecedor_id || "sem");
-
-  el.innerHTML = `
-  <div class="grid g-kpi mb">
-    ${kpi({ label: "Unidades em estoque", value: units, fmt: "int", ic: "estoque", foot: `${ps.length} produtos` })}
-    ${kpi({ label: "Valor a custo", value: sum(ps, (p) => p.custo * Math.max(0, p.estoque)), ic: "cash", foot: ps.some((p) => !p.custo) ? "⚠ há produtos sem custo" : "dinheiro parado na prateleira" })}
-    ${kpi({ label: "Valor de venda", value: sum(ps, (p) => p.preco * Math.max(0, p.estoque)), ic: "flame", foot: "se vender tudo", color: "rgba(61,220,132,.2)" })}
-    ${kpi({ label: "Abaixo do mínimo", value: low.length, fmt: "int", ic: "alert", foot: `${ps.filter((p) => p.estoque <= 0).length} zerado(s)`, color: "rgba(255,92,97,.22)" })}
-  </div>
-  <div class="grid g-12">
-    <div class="card">
-      <div class="card-head"><div class="card-title"><span class="ic">${icon("truck")}</span>Reposição sugerida</div>${low.length ? `<button class="btn btn-xs" data-act="copyRepo">${icon("copy")} copiar lista</button>` : ""}</div>
-      ${low.length ? Object.entries(byForn).map(([fid, items]) => { const f = fornById(fid); const msg = `Salve${f?.contato ? ", " + f.contato : ""}! Aqui é da Papato Tabacaria. Quero repor:\n\n${items.map((p) => `• ${sugestao(p)}x ${p.nome}`).join("\n")}\n\nConsegue me passar valor e prazo?`;
-        return `<div class="mb"><div class="li" style="border:0;padding-bottom:4px"><div class="li-main"><b>${esc(f?.nome || "Sem fornecedor definido")}</b><span>${items.length} produto(s)</span></div>${f?.whatsapp ? `<a class="btn btn-xs btn-green" target="_blank" rel="noopener" href="${waLink(f.whatsapp, msg)}">${icon("zap")} pedir</a>` : ""}</div>
-        ${items.map((p) => `<div class="li"><div class="li-main"><b>${esc(p.nome)}</b><span>tem ${p.estoque} • mínimo ${p.minimo}</span></div><div class="li-end"><b class="honey-t">+${sugestao(p)}</b><div><button class="btn btn-xs" data-act="stockMove" data-id="${esc(p.id)}" data-t="entrada">dar entrada</button></div></div></div>`).join("")}</div>`; }).join("")
-        : emptyState("Tudo acima do mínimo 🔥", "check")}
-    </div>
-    <div class="card">
-      <div class="card-head"><div class="card-title"><span class="ic">${icon("estoque")}</span>Posição de estoque <small>ordenado por cobertura</small></div><div class="input-wrap" style="width:220px">${icon("search")}<input class="input input-sm" id="estQ" value="${esc(S.est.q)}" placeholder="Filtrar…"></div></div>
-      <div class="table-wrap"><table class="tbl"><thead><tr><th>Produto</th><th>Nível</th><th class="num">Atual</th><th class="num">Mín.</th><th class="num">Vend. 30d</th><th class="num">Cobertura</th><th></th></tr></thead><tbody>
-      ${rows.map(({ p, s30, cobertura }) => { const cap = Math.max(p.minimo * 3, p.estoque, 1); return `<tr>
-        <td><div class="prod-cell">${thumb(p)}<div><b>${esc(p.nome)}</b><div class="dim" style="font-size:.74rem">${esc(catLabel(p.categoria))}</div></div></div></td>
-        <td style="min-width:120px"><div class="stockbar ${p.estoque <= p.minimo ? "low" : p.estoque >= p.minimo * 2 ? "ok" : ""}"><i style="width:${Math.min(100, (p.estoque / cap) * 100)}%"></i><span class="min" style="left:${(p.minimo / cap) * 100}%"></span></div></td>
-        <td class="num strong ${p.estoque <= p.minimo ? "neg" : ""}">${p.estoque}</td><td class="num muted">${p.minimo}</td><td class="num">${s30}</td>
-        <td class="num ${cobertura < 7 ? "neg" : cobertura < 15 ? "honey-t" : "muted"}">${cobertura === Infinity ? "—" : Math.round(cobertura) + " dias"}</td>
-        <td><div class="actions"><button class="btn btn-xs btn-green" data-act="stockMove" data-id="${esc(p.id)}" data-t="entrada" title="Entrada">${icon("in")}</button><button class="btn btn-xs btn-danger" data-act="stockMove" data-id="${esc(p.id)}" data-t="perda" title="Perda">${icon("out")}</button><button class="btn btn-xs" data-act="stockMove" data-id="${esc(p.id)}" data-t="ajuste" title="Ajustar contagem">${icon("edit")}</button></div></td></tr>`; }).join("") || `<tr><td colspan="7">${emptyState("Nenhum produto")}</td></tr>`}
-      </tbody></table></div>
-    </div>
-  </div>`;
-  const qi = $("#estQ", el);
-  qi.addEventListener("input", debounce(() => { S.est.q = qi.value; RENDER.estoque(el); const x = $("#estQ", el); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }, 250));
-  countUp(el);
-};
