@@ -633,3 +633,208 @@ function openOrder(id, focusField = null) {
   };
 
   renderItens();
+
+  $("#ordCliente", drawer)?.addEventListener("input", (e) => {
+    const prev = $("#ordCliPreview", drawer);
+    if (prev) prev.textContent = e.target.value.trim() || "Cliente";
+  });
+
+  $("#ordAddProdBtn", drawer)?.addEventListener("click", () => {
+    const sel = $("#ordAddProd", drawer);
+    const prod = prodById(sel?.value);
+    if (!prod) return toast("Selecione um produto", "", "err");
+    const existente = editItens.find((x) => String(x.id) === String(prod.id));
+    if (existente) {
+      existente.qtd += 1;
+      existente.subtotal = existente.qtd * existente.preco;
+    } else {
+      editItens.push({
+        id: prod.id,
+        nome: prod.nome,
+        categoria: prod.categoria || "acessorios",
+        qtd: 1,
+        preco: n(prod.preco),
+        custo: n(prod.custo),
+        subtotal: n(prod.preco)
+      });
+    }
+    renderItens();
+  });
+
+  $("#ordSaveFullBtn", drawer)?.addEventListener("click", () => saveOrder(id, editItens));
+
+  if (focusField === "cliente") {
+    setTimeout(() => { const el = $("#ordCliente", drawer); if (el) { el.focus(); el.select(); } }, 60);
+  }
+}
+
+async function saveOrder(id, customItens = null) {
+  const c = S.compras.find((x) => String(x.id) === String(id));
+  const status = $("#ordStatus")?.value || c?.status || "concluido";
+  const pay = $("#ordPay")?.value || null;
+  const clienteInput = $("#ordCliente")?.value?.trim();
+
+  const itensFinais = Array.isArray(customItens)
+    ? customItens.map((i) => ({
+        id: i.id,
+        nome: i.nome,
+        categoria: i.categoria,
+        qtd: Math.max(1, Math.round(n(i.qtd))),
+        preco: Math.max(0, n(i.preco)),
+        custo: Math.max(0, n(i.custo)),
+        subtotal: Math.max(1, Math.round(n(i.qtd))) * Math.max(0, n(i.preco))
+      }))
+    : (c?.itens || []);
+
+  const t = recalcOrderTotals(itensFinais, c?.desconto || 0);
+  const payload = {
+    status,
+    forma_pagamento: pay,
+    itens: itensFinais,
+    total: t.total,
+    custo: t.custo,
+    qtd: t.qtdTotal
+  };
+
+  if (clienteInput) {
+    if (c && Object.prototype.hasOwnProperty.call(c, "cliente_nome")) payload.cliente_nome = clienteInput;
+    else if (c && Object.prototype.hasOwnProperty.call(c, "cliente")) payload.cliente = clienteInput;
+    else payload.cliente_nome = clienteInput;
+  }
+
+  let { error } = await sb.from("compras").update(payload).eq("id", id);
+  if (error && /column|schema cache/i.test(error.message || "")) {
+    const fallback = { status, forma_pagamento: pay, itens: itensFinais, total: t.total };
+    if (clienteInput) fallback.cliente = clienteInput;
+    const retry = await sb.from("compras").update(fallback).eq("id", id);
+    error = retry.error;
+  }
+
+  if (error) return toast("Erro ao salvar", errMsg(error), "err");
+  toast("Pedido atualizado", `${shortId(id)} • ${brl(t.total)}`, "ok");
+  closeDrawer();
+  reload("compras", "produtos", "clientes");
+}
+
+async function deleteOrder(id) {
+  const ok = await confirmBox(
+    "Excluir pedido " + shortId(id),
+    "Esse pedido será apagado permanentemente da tabela <b>compras</b>. Deseja continuar?",
+    { ok: "Excluir pedido", danger: true }
+  );
+  if (!ok) return;
+  const { error } = await sb.from("compras").delete().eq("id", id);
+  if (error) return toast("Erro ao excluir", errMsg(error), "err");
+  toast("Pedido excluído", shortId(id), "ok");
+  closeDrawer();
+  reload("compras", "clientes");
+}
+
+async function cancelOrder(id) {
+  const c = S.compras.find((x) => String(x.id) === String(id));
+  const motivo = await promptBox("Cancelar pedido " + shortId(id), "Motivo (aparece no histórico)", { placeholder: "ex: cliente desistiu", ok: "Cancelar pedido" });
+  if (motivo === null) return;
+  const { error } = await sb.rpc("cancelar_pedido", { p_id: id, p_motivo: motivo || null });
+  if (error) {
+    const { error: updErr } = await sb.from("compras").update({ status: "cancelado", observacao: motivo || null }).eq("id", id);
+    if (updErr) return toast("Erro ao cancelar", errMsg(error), "err");
+  }
+  toast("Pedido cancelado", c?.itens?.length ? "Pedido marcado como cancelado." : "Pedido cancelado.", "ok", 5000);
+  closeDrawer();
+  reload("compras", "produtos");
+}
+
+/* =================================================================== ESTOQUE (SEM HISTÓRICO DE MOVIMENTAÇÕES) */
+RENDER.estoque = (el) => {
+  const ps = S.produtos;
+  const low = ps.filter((p) => p.estoque <= p.minimo).sort((a, b) => a.estoque - b.estoque);
+  const units = sum(ps, (p) => Math.max(0, p.estoque));
+  const q = norm(S.est.q);
+  const rows = ps.filter((p) => !q || norm(p.nome + p.categoria).includes(q)).map((p) => {
+    const s30 = soldUnits(p.id, 30), perDay = s30 / 30;
+    return { p, s30, cobertura: perDay > 0 ? p.estoque / perDay : Infinity };
+  }).sort((a, b) => a.cobertura - b.cobertura);
+  const byForn = groupBy(low, (p) => p.fornecedor_id || "sem");
+
+  el.innerHTML = `
+  <div class="grid g-kpi mb">
+    ${kpi({ label: "Unidades em estoque", value: units, fmt: "int", ic: "estoque", foot: `${ps.length} produtos` })}
+    ${kpi({ label: "Valor a custo", value: sum(ps, (p) => p.custo * Math.max(0, p.estoque)), ic: "cash", foot: ps.some((p) => !p.custo) ? "⚠ há produtos sem custo" : "dinheiro parado na prateleira" })}
+    ${kpi({ label: "Valor de venda", value: sum(ps, (p) => p.preco * Math.max(0, p.estoque)), ic: "flame", foot: "se vender tudo", color: "rgba(61,220,132,.2)" })}
+    ${kpi({ label: "Abaixo do mínimo", value: low.length, fmt: "int", ic: "alert", foot: `${ps.filter((p) => p.estoque <= 0).length} zerado(s)`, color: "rgba(255,92,97,.22)" })}
+  </div>
+  <div class="grid g-12">
+    <div class="card">
+      <div class="card-head"><div class="card-title"><span class="ic">${icon("truck")}</span>Reposição sugerida</div>${low.length ? `<button class="btn btn-xs" data-act="copyRepo">${icon("copy")} copiar lista</button>` : ""}</div>
+      ${low.length ? Object.entries(byForn).map(([fid, items]) => { const f = fornById(fid); const msg = `Salve${f?.contato ? ", " + f.contato : ""}! Aqui é da Papato Tabacaria. Quero repor:
+
+${items.map((p) => `• ${sugestao(p)}x ${p.nome}`).join("
+")}
+
+Consegue me passar valor e prazo?`;
+        return `<div class="mb"><div class="li" style="border:0;padding-bottom:4px"><div class="li-main"><b>${esc(f?.nome || "Sem fornecedor definido")}</b><span>${items.length} produto(s)</span></div>${f?.whatsapp ? `<a class="btn btn-xs btn-green" target="_blank" rel="noopener" href="${waLink(f.whatsapp, msg)}">${icon("zap")} pedir</a>` : ""}</div>
+        ${items.map((p) => `<div class="li"><div class="li-main"><b>${esc(p.nome)}</b><span>tem ${p.estoque} • mínimo ${p.minimo}</span></div><div class="li-end"><b class="honey-t">+${sugestao(p)}</b><div><button class="btn btn-xs" data-act="stockMove" data-id="${esc(p.id)}" data-t="entrada">dar entrada</button></div></div></div>`).join("")}</div>`; }).join("")
+        : emptyState("Tudo acima do mínimo 🔥", "check")}
+    </div>
+    <div class="card">
+      <div class="card-head"><div class="card-title"><span class="ic">${icon("estoque")}</span>Posição de estoque <small>ordenado por cobertura</small></div><div class="input-wrap" style="width:220px">${icon("search")}<input class="input input-sm" id="estQ" value="${esc(S.est.q)}" placeholder="Filtrar…"></div></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>Produto</th><th>Nível</th><th class="num">Atual</th><th class="num">Mín.</th><th class="num">Vend. 30d</th><th class="num">Cobertura</th><th></th></tr></thead><tbody>
+      ${rows.map(({ p, s30, cobertura }) => { const cap = Math.max(p.minimo * 3, p.estoque, 1); return `<tr>
+        <td><div class="prod-cell">${thumb(p)}<div><b>${esc(p.nome)}</b><div class="dim" style="font-size:.74rem">${esc(catLabel(p.categoria))}</div></div></div></td>
+        <td style="min-width:120px"><div class="stockbar ${p.estoque <= p.minimo ? "low" : p.estoque >= p.minimo * 2 ? "ok" : ""}"><i style="width:${Math.min(100, (p.estoque / cap) * 100)}%"></i><span class="min" style="left:${(p.minimo / cap) * 100}%"></span></div></td>
+        <td class="num strong ${p.estoque <= p.minimo ? "neg" : ""}">${p.estoque}</td><td class="num muted">${p.minimo}</td><td class="num">${s30}</td>
+        <td class="num ${cobertura < 7 ? "neg" : cobertura < 15 ? "honey-t" : "muted"}">${cobertura === Infinity ? "—" : Math.round(cobertura) + " dias"}</td>
+        <td><div class="actions"><button class="btn btn-xs btn-green" data-act="stockMove" data-id="${esc(p.id)}" data-t="entrada" title="Entrada">${icon("in")}</button><button class="btn btn-xs btn-danger" data-act="stockMove" data-id="${esc(p.id)}" data-t="perda" title="Perda">${icon("out")}</button><button class="btn btn-xs" data-act="stockMove" data-id="${esc(p.id)}" data-t="ajuste" title="Ajustar contagem">${icon("edit")}</button></div></td></tr>`; }).join("") || `<tr><td colspan="7">${emptyState("Nenhum produto")}</td></tr>`}
+      </tbody></table></div>
+    </div>
+  </div>`;
+  const qi = $("#estQ", el);
+  if (qi) qi.addEventListener("input", debounce(() => { S.est.q = qi.value; RENDER.estoque(el); const x = $("#estQ", el); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 250));
+};
+
+/* ------------------------------------------------------------------ EVENT DELEGATION & BOOT */
+const ACTIONS = {
+  closeModal,
+  closeDrawer,
+  openOrder: (b) => openOrder(b.dataset.id),
+  editOrderDirect: (b) => openOrder(b.dataset.id, "cliente"),
+  saveOrder: (b) => saveOrder(b.dataset.id),
+  cancelOrder: (b) => cancelOrder(b.dataset.id),
+  deleteOrder: (b) => deleteOrder(b.dataset.id),
+  pedStatus: (b) => { S.ped.status = b.dataset.s; renderView(); },
+  exportPedidos: () => {
+    csvDownload(`papato-pedidos-${ymd(new Date())}.csv`, [
+      ["Pedido", "Data", "Cliente", "WhatsApp", "Origem", "Status", "Pagamento", "Total"],
+      ...S.compras.map((c) => [shortId(c.id), c.dt.toLocaleString("pt-BR"), compraCliente(c), compraZap(c), c.origem, c.status, c.forma_pagamento || "", nCsv(c.total)])
+    ]);
+  },
+  copyRepo: async () => {
+    const low = S.produtos.filter((p) => p.estoque <= p.minimo);
+    const txt = "Reposição Papato:\n" + low.map((p) => `• ${sugestao(p)}x ${p.nome} (tem ${p.estoque})`).join("\n");
+    try { await navigator.clipboard.writeText(txt); toast("Lista copiada", "Cole no WhatsApp do fornecedor", "ok"); }
+    catch { toast("Não deu pra copiar", "", "err"); }
+  }
+};
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const act = btn.dataset.act;
+  if (ACTIONS[act]) {
+    e.preventDefault();
+    ACTIONS[act](btn, e);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if ($("#modal")?.classList.contains("show")) closeModal();
+    else if ($("#drawer")?.classList.contains("show")) closeDrawer();
+  }
+});
+
+(async () => {
+  await ensureAuthUI();
+  await reload("compras", "produtos", "clientes", "fornecedores");
+})();
+})();
